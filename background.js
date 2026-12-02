@@ -1,5 +1,14 @@
 const BACKEND_URL = "http://localhost:3000/api/explain";
 const EXPLANATION_MESSAGE = "explain-selected-text";
+const FETCH_TIMEOUT_MS = 30000;
+
+function fetchWithTimeout(url, options, ms = FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), ms);
+  return fetch(url, { ...options, signal: controller.signal }).finally(
+    () => clearTimeout(timeout),
+  );
+}
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type !== EXPLANATION_MESSAGE) {
@@ -14,7 +23,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return false;
   }
 
-  fetch(BACKEND_URL, {
+  fetchWithTimeout(BACKEND_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ selectedText: message.selectedText }),
@@ -30,6 +39,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       sendResponse({ answer: data.answer });
     })
     .catch((error) => {
+      if (error.name === "AbortError") {
+        sendResponse({
+          error: "The request timed out. Please check your API key and try again.",
+        });
+        return;
+      }
       sendResponse({
         error:
           error.message || "Please check that the local backend is running.",

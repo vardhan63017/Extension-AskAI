@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import vm from "node:vm";
 import {
   EXPLANATION_SCHEMA,
   generateExplanation,
   getPublicErrorMessage,
+  isGeminiApiKeyConfigured,
   MODELS,
 } from "./server.js";
 
@@ -27,7 +29,62 @@ test("extension has localhost access permission", () => {
   assert.match(contentScript, /chrome\.runtime\s*\.\s*sendMessage/);
   assert.doesNotMatch(contentScript, /fetch\s*\(/);
   assert.match(backgroundScript, /chrome\.runtime\.onMessage/);
-  assert.match(backgroundScript, /fetch\(BACKEND_URL/);
+  assert.match(backgroundScript, /fetchWithTimeout\(BACKEND_URL/);
+});
+
+test("content script resolves callback-based extension messages", async () => {
+  let sentMessage;
+  const context = {
+    chrome: {
+      runtime: {
+        sendMessage(message, callback) {
+          sentMessage = message;
+          callback({ answer: "ready" });
+        },
+      },
+    },
+    document: { addEventListener() {} },
+    setTimeout,
+    clearTimeout,
+  };
+  vm.runInNewContext(contentScript, context);
+
+  const result = await context.sendRuntimeMessage(
+    { type: "explain-selected-text" },
+    new AbortController().signal,
+    100,
+  );
+
+  assert.deepEqual(sentMessage, { type: "explain-selected-text" });
+  assert.deepEqual({ ...result }, { answer: "ready" });
+});
+
+test("content script reports background connection errors and times out", async () => {
+  const context = {
+    chrome: {
+      runtime: {
+        lastError: { message: "Receiving end does not exist." },
+        sendMessage(_message, callback) {
+          callback(undefined);
+        },
+      },
+    },
+    document: { addEventListener() {} },
+    setTimeout,
+    clearTimeout,
+  };
+  vm.runInNewContext(contentScript, context);
+
+  await assert.rejects(
+    context.sendRuntimeMessage({}, new AbortController().signal, 100),
+    /Receiving end does not exist/,
+  );
+  context.chrome.runtime.lastError = undefined;
+  context.chrome.runtime.sendMessage = () => {};
+  await assert.rejects(
+    context.sendRuntimeMessage({}, new AbortController().signal, 5),
+    /request timed out/i,
+  );
 });
 
 test("backend package points to the actual server entry", () => {
@@ -35,7 +92,13 @@ test("backend package points to the actual server entry", () => {
 });
 
 test("backend uses a supported Gemini model list", () => {
-  assert.deepEqual(MODELS, ["gemini-3.8-flash", "gemini-3.7-flash"]);
+  assert.deepEqual(MODELS, ["gemini-2.0-flash", "gemini-1.5-flash"]);
+});
+
+test("Gemini API key configuration accepts opaque key formats", () => {
+  assert.equal(isGeminiApiKeyConfigured("key.with.dots"), true);
+  assert.equal(isGeminiApiKeyConfigured("   "), false);
+  assert.equal(isGeminiApiKeyConfigured(undefined), false);
 });
 
 test("Gemini uses a schema-constrained JSON response", async () => {

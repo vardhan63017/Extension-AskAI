@@ -2,13 +2,13 @@ import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
 import { GoogleGenAI, Type } from "@google/genai";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-dotenv.config();
+dotenv.config({ path: fileURLToPath(new URL("./.env", import.meta.url)) });
 
 const app = express();
 const PORT = 3000;
-const MODELS = ["gemini-3.8-flash", "gemini-3.7-flash"];
+const MODELS = ["gemini-2.0-flash", "gemini-1.5-flash"];
 const EXPLANATION_SCHEMA = {
   type: Type.OBJECT,
   properties: {
@@ -69,15 +69,33 @@ const EXPLANATION_SCHEMA = {
 app.use(cors());
 app.use(express.json());
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-});
+const apiKey = process.env.GEMINI_API_KEY?.trim();
+
+if (!isGeminiApiKeyConfigured(apiKey)) {
+  console.error("FATAL: GEMINI_API_KEY is not set in backend/.env");
+  console.error("Get a key from https://aistudio.google.com/app/apikey and add it to backend/.env");
+  process.exit(1);
+}
+
+const ai = new GoogleGenAI({ apiKey });
+
+const masked = apiKey.replace(/./g, "*").slice(0, 4) + "....";
+console.log(`Gemini API key loaded (${masked})`);
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export { EXPLANATION_SCHEMA, MODELS, getPublicErrorMessage };
+export {
+  EXPLANATION_SCHEMA,
+  MODELS,
+  getPublicErrorMessage,
+  isGeminiApiKeyConfigured,
+};
+
+function isGeminiApiKeyConfigured(key) {
+  return typeof key === "string" && key.trim().length > 0;
+}
 
 function getErrorStatus(error) {
   return (
@@ -253,12 +271,6 @@ app.post("/api/explain", async (req, res) => {
 
   if (!selectedText) {
     return res.status(400).json({ error: "Select some text to explain." });
-  }
-
-  if (!process.env.GEMINI_API_KEY) {
-    return res.status(503).json({
-      error: "GEMINI_API_KEY is missing from backend/.env.",
-    });
   }
 
   if (selectedText.length > 8000) {

@@ -6,6 +6,73 @@ let typingGeneration = 0;
 
 const EXPLANATION_MESSAGE = "explain-selected-text";
 
+function sendRuntimeMessage(message, signal, timeoutMs = 35000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timeoutId;
+
+    const finish = (callback, value) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timeoutId);
+      signal?.removeEventListener("abort", handleAbort);
+      callback(value);
+    };
+
+    const handleAbort = () => {
+      finish(
+        reject,
+        Object.assign(new Error("Request cancelled."), {
+          name: "AbortError",
+        }),
+      );
+    };
+
+    if (signal?.aborted) {
+      handleAbort();
+      return;
+    }
+
+    timeoutId = setTimeout(
+      () =>
+        finish(
+          reject,
+          new Error(
+            "The request timed out. Check that the backend is running and try again.",
+          ),
+        ),
+      timeoutMs,
+    );
+    signal?.addEventListener("abort", handleAbort, { once: true });
+
+    try {
+      chrome.runtime.sendMessage(message, (response) => {
+        const runtimeError = chrome.runtime.lastError;
+        if (runtimeError) {
+          finish(
+            reject,
+            new Error(
+              runtimeError.message ||
+                "Could not connect to the extension background service.",
+            ),
+          );
+          return;
+        }
+        finish(resolve, response);
+      });
+    } catch (error) {
+      finish(
+        reject,
+        error instanceof Error
+          ? error
+          : new Error("Could not send a request to the extension background service."),
+      );
+    }
+  });
+}
+
 function removeAskButton() {
   if (askButton) {
     askButton.remove();
@@ -291,8 +358,10 @@ function createAIWindow(selectedText) {
   const controller = new AbortController();
   activeRequestController = controller;
 
-  chrome.runtime
-    .sendMessage({ type: EXPLANATION_MESSAGE, selectedText })
+  sendRuntimeMessage(
+    { type: EXPLANATION_MESSAGE, selectedText },
+    controller.signal,
+  )
     .then((result) => {
       if (controller.signal.aborted) {
         return;
@@ -306,7 +375,7 @@ function createAIWindow(selectedText) {
       showAnswer(shadow, selectedText, result.answer);
     })
     .catch((error) => {
-      if (controller.signal.aborted || error.name === "AbortError") {
+      if (controller.signal.aborted || error?.name === "AbortError") {
         return;
       }
 
