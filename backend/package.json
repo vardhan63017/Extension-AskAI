@@ -13,7 +13,7 @@
   "license": "ISC",
   "description": "AI explanation backend for the browser extension",
   "dependencies": {
-    "@google/genai": "^2.24.0",
+    "openai": "^4.56.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.4",
     "express": "^5.2.1"

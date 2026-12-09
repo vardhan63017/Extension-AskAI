@@ -6,7 +6,7 @@ let typingGeneration = 0;
 
 const EXPLANATION_MESSAGE = "explain-selected-text";
 
-function sendRuntimeMessage(message, signal, timeoutMs = 35000) {
+function sendRuntimeMessage(message, signal, timeoutMs = 130000) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let timeoutId;

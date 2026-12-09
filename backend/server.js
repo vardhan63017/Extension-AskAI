@@ -1,54 +1,54 @@
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
-import { GoogleGenAI, Type } from "@google/genai";
+import OpenAI from "openai";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 dotenv.config({ path: fileURLToPath(new URL("./.env", import.meta.url)) });
 
 const app = express();
 const PORT = 3000;
-const MODELS = ["gemini-2.0-flash", "gemini-1.5-flash"];
+const MODELS = ["particle-ai/particle-1:free", "nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free"];
 const EXPLANATION_SCHEMA = {
-  type: Type.OBJECT,
+  type: "object",
   properties: {
     definition: {
-      type: Type.STRING,
+      type: "string",
       description:
         "A direct, beginner-friendly definition in 2 to 4 simple sentences.",
     },
     example: {
-      type: Type.STRING,
+      type: "string",
       description: "One simple example that clarifies the definition.",
     },
     realWorldExample: {
-      type: Type.STRING,
+      type: "string",
       description: "One concrete example from real life or technology.",
     },
     howItWorks: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
+      type: "array",
+      items: { type: "string" },
       description:
         "Exactly four short, numbered steps explaining how it works.",
     },
     applications: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
+      type: "array",
+      items: { type: "string" },
       description:
         "Three concise applications, or an empty array if not applicable.",
     },
     advantages: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
+      type: "array",
+      items: { type: "string" },
       description: "Three genuine advantages, or an empty array if none apply.",
     },
     limitations: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
+      type: "array",
+      items: { type: "string" },
       description: "Two genuine limitations, or an empty array if none apply.",
     },
     deepDive: {
-      type: Type.STRING,
+      type: "string",
       description:
         "A concise deeper explanation for a student who wants more detail.",
     },
@@ -69,18 +69,21 @@ const EXPLANATION_SCHEMA = {
 app.use(cors());
 app.use(express.json());
 
-const apiKey = process.env.GEMINI_API_KEY?.trim();
+const apiKey = process.env.OPENROUTER_API_KEY?.trim();
 
-if (!isGeminiApiKeyConfigured(apiKey)) {
-  console.error("FATAL: GEMINI_API_KEY is not set in backend/.env");
-  console.error("Get a key from https://aistudio.google.com/app/apikey and add it to backend/.env");
+if (!isOpenRouterApiKeyConfigured(apiKey)) {
+  console.error("FATAL: OPENROUTER_API_KEY is not set in backend/.env");
+  console.error("Get a key from https://openrouter.ai/keys and add it to backend/.env");
   process.exit(1);
 }
 
-const ai = new GoogleGenAI({ apiKey });
+const client = new OpenAI({
+  baseURL: "https://openrouter.ai/api/v1",
+  apiKey,
+});
 
 const masked = apiKey.replace(/./g, "*").slice(0, 4) + "....";
-console.log(`Gemini API key loaded (${masked})`);
+console.log(`OpenRouter API key loaded (${masked})`);
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -90,10 +93,10 @@ export {
   EXPLANATION_SCHEMA,
   MODELS,
   getPublicErrorMessage,
-  isGeminiApiKeyConfigured,
+  isOpenRouterApiKeyConfigured,
 };
 
-function isGeminiApiKeyConfigured(key) {
+function isOpenRouterApiKeyConfigured(key) {
   return typeof key === "string" && key.trim().length > 0;
 }
 
@@ -111,7 +114,7 @@ function getErrorStatus(error) {
 function getPublicErrorMessage(error) {
   const status = getErrorStatus(error);
   if (status === 429) {
-    return "Gemini's daily usage limit has been reached. Try again after it resets.";
+    return "OpenRouter daily usage limit has been reached. Try again after it resets.";
   }
   if (status === 503) {
     return "The AI service is temporarily busy. Please try again in a moment.";
@@ -120,12 +123,12 @@ function getPublicErrorMessage(error) {
     return "The AI service returned an unreadable response. Please try again.";
   }
   if (status === 401 || status === 403) {
-    return "The AI service is unavailable. Please try again later.";
+    return "The AI service is unavailable. Please check your API key and try again later.";
   }
   return "An explanation could not be generated. Please try again later.";
 }
 
-async function generateExplanation(selectedText, client = ai) {
+async function generateExplanation(selectedText, openaiClient = client) {
   const prompt = `You are a clear, patient teacher helping a college student learn. Explain the selected text using simple English, staying technically correct and directly related to the text.
 
 Rules:
@@ -150,25 +153,27 @@ ${selectedText}
   for (const model of MODELS) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        const result = await client.models.generateContent({
+        const result = await openaiClient.chat.completions.create({
           model,
-          contents: prompt,
-          config: {
-            maxOutputTokens: 1024,
-            temperature: 0.5,
-            responseMimeType: "application/json",
-            responseSchema: EXPLANATION_SCHEMA,
+          messages: [
+            { role: "user", content: prompt }
+          ],
+          max_tokens: 1024,
+          temperature: 0.5,
+          response_format: {
+            type: "json_schema",
+            json_schema: {
+              name: "explanation",
+              schema: EXPLANATION_SCHEMA,
+              strict: true,
+            },
           },
         });
 
-        const responseText =
-          result?.text ??
-          result?.candidates?.[0]?.content?.parts
-            ?.map((part) => part.text ?? "")
-            .join("");
+        const responseText = result.choices?.[0]?.message?.content ?? "";
         if (!responseText) {
           throw Object.assign(
-            new Error("Gemini returned an empty structured response."),
+            new Error("OpenRouter returned an empty structured response."),
             { status: 502 },
           );
         }
@@ -178,7 +183,7 @@ ${selectedText}
           parsedResponse = JSON.parse(responseText);
         } catch {
           throw Object.assign(
-            new Error("Gemini returned invalid structured JSON."),
+            new Error("OpenRouter returned invalid structured JSON."),
             { status: 502 },
           );
         }
@@ -194,7 +199,7 @@ ${selectedText}
         const status = getErrorStatus(error);
         if (
           status === 429 &&
-          /quota exceeded|free_tier_requests/i.test(error?.message ?? "")
+          /quota exceeded|rate limit/i.test(error?.message ?? "")
         ) {
           throw error;
         }
@@ -212,7 +217,7 @@ ${selectedText}
 
   throw (
     lastError ??
-    new Error("Gemini could not generate a structured explanation.")
+    new Error("OpenRouter could not generate a structured explanation.")
   );
 }
 
@@ -287,7 +292,7 @@ app.post("/api/explain", async (req, res) => {
     });
   } catch (error) {
     const status = getErrorStatus(error);
-    console.error("Gemini API Error:", error);
+    console.error("OpenRouter API Error:", error);
     const responseStatus = [429, 502, 503].includes(status) ? status : 500;
     return res.status(responseStatus).json({
       error: getPublicErrorMessage(error),

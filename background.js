@@ -1,6 +1,6 @@
 const BACKEND_URL = "http://localhost:3000/api/explain";
 const EXPLANATION_MESSAGE = "explain-selected-text";
-const FETCH_TIMEOUT_MS = 30000;
+const FETCH_TIMEOUT_MS = 120000;
 
 function fetchWithTimeout(url, options, ms = FETCH_TIMEOUT_MS) {
   const controller = new AbortController();
@@ -41,7 +41,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     .catch((error) => {
       if (error.name === "AbortError") {
         sendResponse({
-          error: "The request timed out. Please check your API key and try again.",
+          error: "The request timed out. Please check that the backend is running and try again.",
         });
         return;
       }

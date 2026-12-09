@@ -6,7 +6,7 @@ import {
   EXPLANATION_SCHEMA,
   generateExplanation,
   getPublicErrorMessage,
-  isGeminiApiKeyConfigured,
+  isOpenRouterApiKeyConfigured,
   MODELS,
 } from "./server.js";
 
@@ -91,17 +91,17 @@ test("backend package points to the actual server entry", () => {
   assert.equal(pkg.main, "server.js");
 });
 
-test("backend uses a supported Gemini model list", () => {
-  assert.deepEqual(MODELS, ["gemini-2.0-flash", "gemini-1.5-flash"]);
+test("backend uses a supported OpenRouter model list", () => {
+  assert.deepEqual(MODELS, ["particle-ai/particle-1:free", "nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free"]);
 });
 
-test("Gemini API key configuration accepts opaque key formats", () => {
-  assert.equal(isGeminiApiKeyConfigured("key.with.dots"), true);
-  assert.equal(isGeminiApiKeyConfigured("   "), false);
-  assert.equal(isGeminiApiKeyConfigured(undefined), false);
+test("OpenRouter API key configuration accepts opaque key formats", () => {
+  assert.equal(isOpenRouterApiKeyConfigured("key.with.dots"), true);
+  assert.equal(isOpenRouterApiKeyConfigured("   "), false);
+  assert.equal(isOpenRouterApiKeyConfigured(undefined), false);
 });
 
-test("Gemini uses a schema-constrained JSON response", async () => {
+test("OpenRouter uses a schema-constrained JSON response", async () => {
   const expected = {
     definition: "World means the Earth or all people and places.",
     example: "Earth is one world.",
@@ -114,10 +114,12 @@ test("Gemini uses a schema-constrained JSON response", async () => {
   };
   let request;
   const client = {
-    models: {
-      async generateContent(options) {
-        request = options;
-        return { text: JSON.stringify(expected) };
+    chat: {
+      completions: {
+        async create(options) {
+          request = options;
+          return { choices: [{ message: { content: JSON.stringify(expected) } }] };
+        },
       },
     },
   };
@@ -125,9 +127,9 @@ test("Gemini uses a schema-constrained JSON response", async () => {
   const answer = await generateExplanation("world", client);
 
   assert.deepEqual(answer, expected);
-  assert.equal(request.config.responseMimeType, "application/json");
-  assert.equal(request.config.maxOutputTokens, 1024);
-  assert.deepEqual(request.config.responseSchema, EXPLANATION_SCHEMA);
+  assert.equal(request.max_tokens, 1024);
+  assert.equal(request.temperature, 0.5);
+  assert.deepEqual(request.response_format.json_schema.schema, EXPLANATION_SCHEMA);
   assert.deepEqual(EXPLANATION_SCHEMA.required, [
     "definition",
     "example",
@@ -138,7 +140,7 @@ test("Gemini uses a schema-constrained JSON response", async () => {
     "limitations",
     "deepDive",
   ]);
-  assert.match(request.contents, /world/);
+  assert.match(request.messages[0].content, /world/);
   assert.deepEqual(Object.keys(answer), EXPLANATION_SCHEMA.required);
 });
 
@@ -155,12 +157,14 @@ test("invalid structured output is retried", async () => {
   };
   let calls = 0;
   const client = {
-    models: {
-      async generateContent() {
-        calls += 1;
-        return {
-          text: calls === 1 ? "not JSON" : JSON.stringify(expected),
-        };
+    chat: {
+      completions: {
+        async create() {
+          calls += 1;
+          return {
+            choices: [{ message: { content: calls === 1 ? "not JSON" : JSON.stringify(expected) } }],
+          };
+        },
       },
     },
   };
@@ -199,20 +203,22 @@ test("panel renders explanation headings in the requested order", () => {
 test("quota exhaustion does not produce fabricated fallback content", async () => {
   let calls = 0;
   const client = {
-    models: {
-      async generateContent() {
-        calls += 1;
-        throw Object.assign(
-          new Error("Quota exceeded for generate_content_free_tier_requests"),
-          { status: 429 },
-        );
+    chat: {
+      completions: {
+        async create() {
+          calls += 1;
+          throw Object.assign(
+            new Error("Rate limit exceeded"),
+            { status: 429 },
+          );
+        },
       },
     },
   };
 
   await assert.rejects(
     generateExplanation("Plants convert sunlight into energy.", client),
-    /Quota exceeded/,
+    /Rate limit exceeded/,
   );
   assert.equal(calls, 1);
 });
