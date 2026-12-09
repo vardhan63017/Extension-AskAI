@@ -8,7 +8,9 @@ dotenv.config({ path: fileURLToPath(new URL("./.env", import.meta.url)) });
 
 const app = express();
 const PORT = 3000;
-const MODELS = ["particle-ai/particle-1:free", "nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free"];
+const MODELS = (process.env.OPENROUTER_MODELS || "nvidia/nemotron-3.5-super-vl:free,particle-ai/particle-1:free,nvidia/nemotron-3.5-lightning:free").split(",").map((m) => m.trim()).filter(Boolean);
+const CACHE = new Map();
+const CACHE_MAX_SIZE = 200;
 const EXPLANATION_SCHEMA = {
   type: "object",
   properties: {
@@ -142,45 +144,52 @@ Return these sections in this order: definition, one simple example, one real-wo
 - Do not put bullet symbols or step numbers in JSON strings; the extension formats the lists.
 - For an ordinary or ambiguous word such as "world", explain its likely everyday meaning and leave technical applications, advantages, and limitations empty.
 - Prefer common words such as "help", "use", and "then" over unnecessarily advanced words. Keep each section concise and easy to remember.
+- Output ONLY a raw JSON object with EXACTLY these keys and no others. Do not wrap it in markdown code fences and do not add any text before or after it:
+{"definition":"...","example":"...","realWorldExample":"...","howItWorks":["...","...","...","..."],"applications":["..."],"advantages":["..."],"limitations":["..."],"deepDive":"..."}
+- howItWorks must contain exactly four strings. applications and advantages contain up to three strings each, limitations up to two; use [] when a list does not apply. Every value must be a plain string (no nested objects, no numbers).
 
 Selected text:
 <selected_text>
 ${selectedText}
 </selected_text>`;
 
+  // Check cache first — identical follow-up questions return instantly.
+  const cacheKey = selectedText.trim().toLowerCase();
+  if (CACHE.has(cacheKey)) return CACHE.get(cacheKey);
+
   let lastError;
 
   for (const model of MODELS) {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    // 1 attempt per model — failover to the next model is faster than retrying a slow one.
+    for (let attempt = 0; attempt < 1; attempt += 1) {
       try {
         const result = await openaiClient.chat.completions.create({
           model,
           messages: [
             { role: "user", content: prompt }
           ],
-          max_tokens: 1024,
+          max_tokens: 1536,
           temperature: 0.5,
-          response_format: {
-            type: "json_schema",
-            json_schema: {
-              name: "explanation",
-              schema: EXPLANATION_SCHEMA,
-              strict: true,
-            },
-          },
+          // Disable thinking on reasoning models so content isn't starved of tokens
+          extra_body: { reasoning: { effort: "none" } },
+          response_format: { type: "json_object" },
         });
 
-        const responseText = result.choices?.[0]?.message?.content ?? "";
-        if (!responseText) {
+        // Robustly extract JSON: handle reasoning-free markdown fences and trailing text.
+        const rawContent = result.choices?.[0]?.message?.content ?? "";
+        if (!rawContent) {
           throw Object.assign(
             new Error("OpenRouter returned an empty structured response."),
             { status: 502 },
           );
         }
 
+        const fenceMatch = rawContent.match(/```(?:json)?\s*\n([\s\S]*?)\n```/);
+        const jsonCandidate = fenceMatch ? fenceMatch[1] : rawContent;
+
         let parsedResponse;
         try {
-          parsedResponse = JSON.parse(responseText);
+          parsedResponse = JSON.parse(jsonCandidate.trim());
         } catch {
           throw Object.assign(
             new Error("OpenRouter returned invalid structured JSON."),
@@ -189,7 +198,13 @@ ${selectedText}
         }
 
         try {
-          return normalizeExplanation(parsedResponse);
+          const normalized = normalizeExplanation(parsedResponse);
+          if (CACHE.size >= CACHE_MAX_SIZE) {
+            const firstKey = CACHE.keys().next().value;
+            CACHE.delete(firstKey);
+          }
+          CACHE.set(cacheKey, normalized);
+          return normalized;
         } catch (error) {
           error.status = 502;
           throw error;
@@ -206,10 +221,6 @@ ${selectedText}
 
         if (status !== 429 && status !== 502 && status !== 503) {
           throw error;
-        }
-
-        if (attempt < 2) {
-          await sleep(800 * (attempt + 1));
         }
       }
     }

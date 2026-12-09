@@ -127,9 +127,10 @@ test("OpenRouter uses a schema-constrained JSON response", async () => {
   const answer = await generateExplanation("world", client);
 
   assert.deepEqual(answer, expected);
-  assert.equal(request.max_tokens, 1024);
+  assert.equal(request.max_tokens, 1536);
   assert.equal(request.temperature, 0.5);
-  assert.deepEqual(request.response_format.json_schema.schema, EXPLANATION_SCHEMA);
+  assert.equal(request.response_format.type, "json_object");
+  assert.deepEqual(request.extra_body, { reasoning: { effort: "none" } });
   assert.deepEqual(EXPLANATION_SCHEMA.required, [
     "definition",
     "example",
@@ -142,6 +143,38 @@ test("OpenRouter uses a schema-constrained JSON response", async () => {
   ]);
   assert.match(request.messages[0].content, /world/);
   assert.deepEqual(Object.keys(answer), EXPLANATION_SCHEMA.required);
+});
+
+test("markdown-fenced JSON output is parsed and normalized", async () => {
+  const expected = {
+    definition: "World means the Earth or all people and places.",
+    example: "Earth is one world.",
+    realWorldExample: "People around the world share the same planet.",
+    howItWorks: [],
+    applications: [],
+    advantages: [],
+    limitations: [],
+    deepDive: "The word can refer to the planet or human society.",
+  };
+  const client = {
+    chat: {
+      completions: {
+        async create() {
+          return {
+            choices: [
+              {
+                message: {
+                  content: "```json\n" + JSON.stringify(expected) + "\n```",
+                },
+              },
+            ],
+          };
+        },
+      },
+    },
+  };
+
+  assert.deepEqual(await generateExplanation("world fenced", client), expected);
 });
 
 test("invalid structured output is retried", async () => {

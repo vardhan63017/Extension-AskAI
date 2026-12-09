@@ -546,7 +546,7 @@ function typeCharacters(element, text, generation) {
       }
       textNode.appendData(characters[index]);
       index += 1;
-      timer = setTimeout(typeNextCharacter, 15 + Math.random() * 15);
+      timer = setTimeout(typeNextCharacter, 5 + Math.random() * 7);
     };
 
     typeNextCharacter();
